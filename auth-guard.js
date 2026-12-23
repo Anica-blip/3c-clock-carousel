@@ -1,50 +1,47 @@
 /**
- * auth-guard.js — 3C Tools Auth Guard v1.0
- * ─────────────────────────────────────────────────────────────────────────────
- * Reusable across ALL anica-blip GitHub Pages repos.
- * Session is shared — log in once, protected everywhere under anica-blip.github.io
+ * Repo path: auth-guard.js  (3c-clock-carousel, root)
+ * 3C Clock Carousel — Auth Guard v2.0
+ * ─────────────────────────────────────────────────────────────────────
+ * Protects the app page (index.html), with both tabs (Carousel and Mixer).
+ * login.html is the only other page and never loads this file.
  *
- * HOW TO ADD TO ANY PROTECTED PAGE:
- * Paste these two lines at the very top of <head> — before ALL other scripts:
+ * Sign-in: GitHub through Supabase (project Aurion 3C Mascot).
+ * Owner only: signing in is not enough. After sign-in the guard asks the
+ * database function is_owner(); anyone else is signed out of this app.
+ * Fails closed: if the session or the owner check cannot be read, the
+ * page stays hidden and the visitor is sent to the login page.
+ * Session name (storageKey): sb-3c-clock-carousel-login
+ *
+ * HOW IT IS WIRED IN (protected page, at the very top of <head>, before
+ * all other scripts):
  *
  *   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/dist/umd/supabase.min.js"></script>
- *   <script src="/3c-clock-carousel/auth-guard.js"></script>
+ *   <script src="./auth-guard.js"></script>
  *
- * For pages inside subfolders (e.g. /admin/), adjust the path:
- *   <script src="../auth-guard.js"></script>
- *
- * For other repos, update AUTH_CONFIG.loginPage to that repo's login.html URL.
- * ─────────────────────────────────────────────────────────────────────────────
+ * Sign out: call  ClockCarouselAuth.signOut()
+ * Only the public anon key is in this file (allowed by the Standard);
+ * no secret, no owner email.
+ * ─────────────────────────────────────────────────────────────────────
  * Designed and Built with ❤️ by Claude (Anthropic) × Chef Anica
  * 3C Thread To Success™ Cooking Lab 🧪👨‍🍳
  */
 
-// ─── CONFIG — update loginPage per repo ──────────────────────────────────────
+// ─── CONFIG ────────────────────────────────────────────────────────────
 const AUTH_CONFIG = {
   supabaseUrl: 'https://cgxjqsbrditbteqhdyus.supabase.co',
-  supabaseKey: 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImNneGpxc2JyZGl0YnRlcWhkeXVzIiwicm9sZSI6ImFub24iLCJpYXQiOjE3NTExMTY1ODEsImV4cCI6MjA2NjY5MjU4MX0.xUDy5ic-r52kmRtocdcW8Np9-lczjMZ6YKPXc03rIG4',   // ← Supabase → Settings → API → anon public
+  supabaseKey: 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImNneGpxc2JyZGl0YnRlcWhkeXVzIiwicm9sZSI6ImFub24iLCJpYXQiOjE3NTExMTY1ODEsImV4cCI6MjA2NjY5MjU4MX0.xUDy5ic-r52kmRtocdcW8Np9-lczjMZ6YKPXc03rIG4',
+  storageKey:  'sb-3c-clock-carousel-login',
   loginPage:   'https://anica-blip.github.io/3c-clock-carousel/login.html'
 };
-// ─────────────────────────────────────────────────────────────────────────────
+// ───────────────────────────────────────────────────────────────────────
 
-// Immediately hide page to prevent flash of protected content
+// Hide the page at once so protected content never flashes
 document.documentElement.style.visibility = 'hidden';
 
-(async function guardPage() {
-  try {
-    const client = supabase.createClient(AUTH_CONFIG.supabaseUrl, AUTH_CONFIG.supabaseKey);
-    const { data: { session } } = await client.auth.getSession();
-
-    // No session — send to login
-    if (!session) { redirectToLogin(); return; }
-
-    // ✅ Session exists — reveal the page
-    document.documentElement.style.visibility = 'visible';
-
-  } catch (err) {
-    console.error('[auth-guard] Error:', err);
-    redirectToLogin();
-  }
+(function () {
+  const client = supabase.createClient(AUTH_CONFIG.supabaseUrl, AUTH_CONFIG.supabaseKey, {
+    auth: { storageKey: AUTH_CONFIG.storageKey }
+  });
 
   function redirectToLogin(reason) {
     const next = encodeURIComponent(window.location.href);
@@ -53,4 +50,40 @@ document.documentElement.style.visibility = 'hidden';
       `${AUTH_CONFIG.loginPage}${sep}next=${next}${reason ? '&reason=' + reason : ''}`
     );
   }
+
+  // Public helper for a Sign out button
+  window.ClockCarouselAuth = {
+    signOut: async function () {
+      try { await client.auth.signOut({ scope: 'local' }); } catch (e) { /* leave anyway */ }
+      window.location.replace(AUTH_CONFIG.loginPage + '?reason=signed_out');
+    }
+  };
+
+  // Session ends (expiry or sign-out in another tab): back to login with a clear message
+  client.auth.onAuthStateChange((event) => {
+    if (event === 'SIGNED_OUT') redirectToLogin('expired');
+  });
+
+  (async function guardPage() {
+    try {
+      const { data: { session } } = await client.auth.getSession();
+
+      // No session: send to login
+      if (!session) { redirectToLogin(); return; }
+
+      // Signed in is not enough: it must be the owner's account.
+      const { data: isOwner, error: ownerError } = await client.rpc('is_owner');
+      if (ownerError || isOwner !== true) {
+        await client.auth.signOut({ scope: 'local' });
+        redirectToLogin('not_owner');
+        return;
+      }
+
+      // Owner session: reveal the page
+      document.documentElement.style.visibility = 'visible';
+    } catch (err) {
+      console.error('[auth-guard] Error:', err);
+      redirectToLogin();
+    }
+  })();
 })();

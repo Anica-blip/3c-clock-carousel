@@ -5,9 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0" />
   <title>3C Tools — Access</title>
   <link rel="icon" type="image/png" href="favicon.png" />
-  <link rel="preconnect" href="https://fonts.googleapis.com" />
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link href="https://fonts.googleapis.com/css2?family=Open+Sans:wght@400;600;700;800&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="fonts.css" />
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/dist/umd/supabase.min.js"></script>
 
   <style>
@@ -202,24 +200,36 @@
   <div class="watermark">Designed and Built with ❤️ by Claude (Anthropic) × Chef Anica · 3C Thread To Success™ Cooking Lab 🧪👨‍🍳</div>
 
 <script>
-/* ═══════════════════════════════════════════════════════════════════════════
-   login.html — 3C Tools Central Login
-   GitHub OAuth via Supabase · Per-repo, shared session
+/* ════════════════════════════════════════════════════════════════════════
+   login.html (3c-clock-carousel) — GitHub OAuth via Supabase, owner only.
+   After sign-in the owner check is_owner() runs; any other account is
+   signed out of this app and sees a clear message. Fails closed.
+   The "next" address is only accepted if it is on this site (Standard C3).
    Built by Claude (Anthropic) × Chef Anica · 3C Thread To Success™
-═══════════════════════════════════════════════════════════════════════════ */
+═════════════════════════════════════════════════════════════════════════ */
 
   // ─── CONFIG ───────────────────────────────────────────────────────────────
   const SUPABASE_URL = 'https://cgxjqsbrditbteqhdyus.supabase.co';
-  const SUPABASE_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImNneGpxc2JyZGl0YnRlcWhkeXVzIiwicm9sZSI6ImFub24iLCJpYXQiOjE3NTExMTY1ODEsImV4cCI6MjA2NjY5MjU4MX0.xUDy5ic-r52kmRtocdcW8Np9-lczjMZ6YKPXc03rIG4';   // ← Settings → API → anon public
-  const REDIRECT_TO  = 'https://anica-blip.github.io/3c-clock-carousel/login.html';
-  const FALLBACK_URL = 'https://anica-blip.github.io/3c-clock-carousel/index.html';
-  // ─────────────────────────────────────────────────────────────────────────
+  const SUPABASE_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImNneGpxc2JyZGl0YnRlcWhkeXVzIiwicm9sZSI6ImFub24iLCJpYXQiOjE3NTExMTY1ODEsImV4cCI6MjA2NjY5MjU4MX0.xUDy5ic-r52kmRtocdcW8Np9-lczjMZ6YKPXc03rIG4';   // public anon key only
+  const STORAGE_KEY  = 'sb-3c-clock-carousel-login';
+  const SITE_BASE    = 'https://anica-blip.github.io/3c-clock-carousel/';
+  const REDIRECT_TO  = SITE_BASE + 'login.html';
+  const FALLBACK_URL = SITE_BASE + 'index.html';
+  // ──────────────────────────────────────────────────────────────────────────
 
-  const client         = supabase.createClient(SUPABASE_URL, SUPABASE_KEY);
+  const client = supabase.createClient(SUPABASE_URL, SUPABASE_KEY, {
+    auth: { storageKey: STORAGE_KEY }
+  });
   const loadingOverlay = document.getElementById('loadingOverlay');
   const loginCard      = document.getElementById('loginCard');
   const statusMsg      = document.getElementById('statusMsg');
   const btnGithub      = document.getElementById('btnGithub');
+
+  const REASON_MESSAGES = {
+    not_owner:  { text: 'That GitHub account is not the owner of this workspace.', cls: 'error' },
+    expired:    { text: 'Your session has ended. Please sign in again.', cls: '' },
+    signed_out: { text: 'You have signed out.', cls: 'success' }
+  };
 
   function showLoginCard(msg, cls) {
     loadingOverlay.style.display = 'none';
@@ -232,32 +242,69 @@
     statusMsg.className   = 'status-msg' + (cls ? ' ' + cls : '');
   }
 
-  function getNextUrl() {
-    const stored = sessionStorage.getItem('auth_next');
-    if (stored) { sessionStorage.removeItem('auth_next'); return stored; }
-    const param = new URLSearchParams(location.search).get('next');
-    return param ? decodeURIComponent(param) : FALLBACK_URL;
+  // Only an address on this site may be used after sign-in
+  function safeNext(candidate) {
+    if (!candidate) return null;
+    try {
+      const url = new URL(candidate);
+      const onThisSite = url.href.startsWith(SITE_BASE);
+      const isLoginPage = url.pathname.endsWith('/login.html');
+      if (onThisSite && !isLoginPage) return url.href;
+    } catch (e) { /* not a valid address */ }
+    return null;
   }
 
-  function handleAuthorized(session) {
-    setTimeout(() => window.location.replace(getNextUrl()), 600);
+  function getNextUrl() {
+    const stored = sessionStorage.getItem('auth_next');
+    if (stored) sessionStorage.removeItem('auth_next');
+    const param = new URLSearchParams(location.search).get('next');
+    return safeNext(stored) || safeNext(param) || FALLBACK_URL;
+  }
+
+  let handling = false;
+  async function handleSession(session) {
+    if (handling) return;
+    handling = true;
+    setStatus('Checking access…', 'loading');
+    loadingOverlay.style.display = 'none';
+    loginCard.style.display = 'flex';
+    try {
+      const { data: isOwner, error } = await client.rpc('is_owner');
+      if (error || isOwner !== true) {
+        await client.auth.signOut({ scope: 'local' });
+        handling = false;
+        btnGithub.disabled = false;
+        setStatus(REASON_MESSAGES.not_owner.text, 'error');
+        return;
+      }
+      setStatus('Access confirmed.', 'success');
+      setTimeout(() => window.location.replace(getNextUrl()), 600);
+    } catch (e) {
+      handling = false;
+      btnGithub.disabled = false;
+      setStatus('Could not check access — please try again.', 'error');
+    }
   }
 
   client.auth.onAuthStateChange((event, session) => {
-    if (event === 'SIGNED_IN' && session) handleAuthorized(session);
+    if (event === 'SIGNED_IN' && session) handleSession(session);
   });
 
   (async function init() {
-    const { data: { session } } = await client.auth.getSession();
-    if (session) { handleAuthorized(session); return; }
-    showLoginCard();
+    const reason = new URLSearchParams(location.search).get('reason');
+    const known  = REASON_MESSAGES[reason];
+    try {
+      const { data: { session } } = await client.auth.getSession();
+      if (session && reason !== 'not_owner') { await handleSession(session); return; }
+    } catch (e) { /* show the login card */ }
+    showLoginCard(known ? known.text : '', known ? known.cls : '');
   })();
 
   btnGithub.addEventListener('click', async () => {
     btnGithub.disabled = true;
     setStatus('Redirecting to GitHub…', 'loading');
-    const nextParam = new URLSearchParams(location.search).get('next');
-    if (nextParam) sessionStorage.setItem('auth_next', decodeURIComponent(nextParam));
+    const nextParam = safeNext(new URLSearchParams(location.search).get('next'));
+    if (nextParam) sessionStorage.setItem('auth_next', nextParam);
     const { error } = await client.auth.signInWithOAuth({
       provider: 'github',
       options:  { redirectTo: REDIRECT_TO }
